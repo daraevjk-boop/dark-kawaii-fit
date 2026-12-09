@@ -27,51 +27,65 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      # Do not use android-actions/setup-android here: its setup step
-      # attempts to install the obsolete SDK package "tools" and fails.
-      - name: Locate preinstalled Android SDK
+      - name: Prepare Android SDK
         shell: bash
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           if [[ ! -d "$SDK_ROOT" ]]; then
-            echo "Android SDK directory not found: $SDK_ROOT"
+            echo "Android SDK not found at $SDK_ROOT"
             exit 1
           fi
-          SDKMANAGER="$(find "$SDK_ROOT" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
           if [[ -z "$SDKMANAGER" ]]; then
-            echo "sdkmanager was not found inside $SDK_ROOT"
+            echo "sdkmanager not found in $SDK_ROOT/cmdline-tools"
             exit 1
           fi
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          echo "Using SDK manager: $SDKMANAGER"
-
-      - name: Install required Android SDK packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null
-          sdkmanager --install \
+          echo "Using $SDKMANAGER"
+          # Avoid pipefail here: sdkmanager closes the input after accepting
+          # all licenses, which can make `yes` report SIGPIPE (Broken pipe).
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          LICENSE_STATUS=${PIPESTATUS[1]}
+          set -o pipefail
+          if [[ "$LICENSE_STATUS" -ne 0 ]]; then
+            echo "Android SDK license acceptance failed"
+            exit "$LICENSE_STATUS"
+          fi
+          "$SDKMANAGER" --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Extract fixed Android project
+      - name: Extract fixed project archive
         shell: bash
         run: |
           set -euo pipefail
-          test -f DARK_KAWAII_FIT_FIXED.zip
+          if [[ ! -f DARK_KAWAII_FIT_FIXED.zip ]]; then
+            echo "DARK_KAWAII_FIT_FIXED.zip is missing from the repository root"
+            echo "Repository files:"
+            ls -la
+            exit 1
+          fi
           rm -rf source
           mkdir -p source
           unzip -q DARK_KAWAII_FIT_FIXED.zip -d source
-          test -f source/DARK_KAWAII_FIT_ANDROID/settings.gradle
-          test -f source/DARK_KAWAII_FIT_ANDROID/app/src/main/AndroidManifest.xml
+          PROJECT_DIR="source/DARK_KAWAII_FIT_ANDROID"
+          test -f "$PROJECT_DIR/settings.gradle"
+          test -f "$PROJECT_DIR/build.gradle"
+          test -f "$PROJECT_DIR/app/build.gradle"
+          test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Build APK
-        working-directory: source/DARK_KAWAII_FIT_ANDROID
-        run: gradle --no-daemon --stacktrace clean assembleDebug
+      - name: Build debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          gradle --no-daemon --stacktrace clean assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
